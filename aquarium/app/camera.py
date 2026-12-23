@@ -7,8 +7,8 @@ import time
 import cv2
 import numpy as np
 
-# 720p needs USB 3; the smaller modes also work on a USB 2 link.
-MODES = ((1280, 720, 15), (1280, 720, 10), (1280, 720, 5), (640, 480, 15))
+# 1280x800 is the full D455 colour sensor. The small mode also works on USB 2.
+MODES = ((1280, 800, 15), (1280, 800, 10), (1280, 800, 5), (1280, 720, 15), (1280, 720, 5), (640, 480, 15))
 
 
 def disable_usb_autosuspend():

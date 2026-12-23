@@ -1,0 +1,7 @@
+apiVersion: 1
+
+providers:
+  - name: aquarium
+    type: file
+    options:
+      path: /dashboards

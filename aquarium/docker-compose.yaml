@@ -17,6 +17,7 @@ services:
       - "${AQUARIUM_PORT:-8090}:8090"
     environment:
       AQUARIUM_PASSWORD: ${AQUARIUM_PASSWORD:-}
+      GRAFANA_PORT: ${AQUARIUM_GRAFANA_PORT:-3001}
       AQUARIUM_SOURCE: ${AQUARIUM_SOURCE:-realsense}
       # Red hue wraps around 0 on OpenCV's 0..179 scale.
       FISH_HUE_LOW_MAX: ${FISH_HUE_LOW_MAX:-10}
@@ -40,5 +41,44 @@ services:
         max-file: "3"
     restart: always
 
+  prometheus:
+    image: prom/prometheus:v3.8.0
+    container_name: aquarium_prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=60d
+      - --storage.tsdb.retention.size=1GB
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    restart: always
+
+  # Port 3001, so it can run next to a Grafana that is already on 3000.
+  # View only: there is no login, and the dashboard comes from this repository.
+  grafana:
+    image: grafana/grafana:12.3.0
+    container_name: aquarium_grafana
+    ports:
+      - "${AQUARIUM_GRAFANA_PORT:-3001}:3000"
+    environment:
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /dashboards/aquarium.json
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    restart: always
+
 volumes:
   aquarium_data: {}
+  grafana_data: {}
+  prometheus_data: {}

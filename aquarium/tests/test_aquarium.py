@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "app"))
 
-from detector import FishDetector
+from detector import FishDetector, color_mask, learn_color, to_work_hsv
 from server import parse_zones
 
 RED, PLANT = (40, 30, 200), (30, 20, 190)
@@ -55,6 +55,27 @@ def test_zones():
     assert d.detect(img, 0, tank=[0, 0, 0.5, 1]) is None
     assert d.detect(img, 1, ignore=[[0.5, 0.2, 0.8, 0.6]]) is None
     assert d.detect(img, 2, tank=[0.5, 0, 1, 1]) is not None
+
+
+def test_learns_colour_from_tap():
+    img = tank((800, 300), plant=(100, 500))
+    img[:] = np.where(img == RED, (150, 40, 120), img)  # purple fish, red plant
+    assert FishDetector().detect(tank(), 0) is None
+    color, box = learn_color(img, 800 / 1280, 300 / 720)
+    assert center(box) == pytest.approx((800, 300), abs=5)
+    assert center(FishDetector(color).detect(img, 0)) == pytest.approx((800, 300), abs=5)
+
+
+def test_learned_red_wraps_around_zero():
+    color, _ = learn_color(tank((800, 300)), 800 / 1280, 300 / 720)
+    mask = color_mask(to_work_hsv(tank((800, 300))), color)
+    assert 0 < (mask > 0).mean() < 0.02
+
+
+@pytest.mark.parametrize("fill", [(120, 120, 120), (5, 5, 20), (90, 180, 60)])
+def test_rejects_tap_on_grey_dark_or_background(fill):
+    with pytest.raises(ValueError):
+        learn_color(np.full((800, 1280, 3), fill, np.uint8), 0.5, 0.5)
 
 
 @pytest.mark.parametrize("bad", [[], {"tank": [0, 0, 2, 1]}, {"tank": [0.5, 0, 0.1, 1]}, {"ignore": "x"}])

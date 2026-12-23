@@ -9,20 +9,27 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: #0b1f2a; color: #e8f1f4; font: 16px/1.45 system-ui, sans-serif; }
   main { max-width: 1280px; margin: auto; padding: 12px; }
-  #view { position: relative; background: #061219; border-radius: 10px; overflow: hidden; min-height: 200px; }
+  #view { position: relative; background: #061219; border-radius: 10px; overflow: hidden; min-height: 200px;
+    touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #view.zoomed { touch-action: none; cursor: grab; }
+  #stage { position: relative; transform-origin: 0 0; --z: 1; }
+  #zoom { position: absolute; right: 8px; bottom: 8px; flex: none; min-height: 40px; background: #0b1f2acc; }
   #view img { display: block; width: 100%; }
   #view.draw { touch-action: none; cursor: crosshair; outline: 3px solid #ffd166; }
-  .box { position: absolute; border: 2px solid; border-radius: 6px; pointer-events: none; }
+  .box { position: absolute; border: calc(2px / var(--z)) solid; border-radius: calc(6px / var(--z)); pointer-events: none; }
   .fish { border-color: #ff5a4f; box-shadow: 0 0 0 1px #0008; transition: all .3s; }
   .tank { border-color: #5fc9e8; border-style: dashed; }
   .ignore { border-color: #aab7bd; background: #0007; }
   .new { border-color: #ffd166; }
+  #hint { margin: 10px 2px 0; color: #ffd166; }
+  #hint:empty { display: none; }
   #state { font-size: 20px; font-weight: 600; margin: 14px 2px 2px; }
   #sub { margin: 0 2px 14px; color: #a9bfc8; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
   button { flex: 1 1 140px; min-height: 46px; padding: 8px 12px; border: 1px solid #2f5263; border-radius: 10px;
     background: #14323f; color: inherit; font: inherit; }
   button[aria-pressed=true] { background: #ffd166; color: #1c1600; border-color: #ffd166; }
+  a { color: #5fc9e8; }
   details { margin-top: 14px; border-top: 1px solid #1d3e4c; padding-top: 10px; }
   summary { padding: 8px 2px; cursor: pointer; }
   #last { max-width: 320px; width: 100%; border-radius: 10px; display: block; margin-top: 8px; }
@@ -30,17 +37,26 @@
 </head>
 <body>
 <main>
-  <div id="view"><img id="cam" alt="Slika akvarija uživo"><div id="boxes"></div></div>
+  <div id="view">
+    <div id="stage"><img id="cam" alt="Slika akvarija uživo" draggable="false"><div id="boxes"></div></div>
+    <button id="zoom" hidden>Cijela slika</button>
+  </div>
+  <p id="hint" role="status"></p>
   <p id="state" role="status">Povezujem se…</p>
   <p id="sub"></p>
   <div class="row">
-    <button id="hd" aria-pressed="false">HD slika</button>
+    <button id="hd" aria-pressed="false">Najbolja kvaliteta</button>
     <button id="slow" aria-pressed="false">Štedi podatke</button>
   </div>
+  <p><a href="/grafana">Metrike i povijest</a></p>
   <details id="lastWrap"><summary>Zadnja fotka borca</summary><img id="last" alt="Zadnja snimljena fotka borca"></details>
   <details id="setup">
     <summary>Podešavanje prepoznavanja</summary>
-    <p>Odaberi alat pa prstom povuci pravokutnik preko slike.</p>
+    <p>Za boju dodirni borca na zaustavljenoj slici. Za ostalo prstom povuci pravokutnik. Slika se može zumirati s dva prsta.</p>
+    <div class="row">
+      <button id="learn" aria-pressed="false">Nauči boju borca</button>
+      <button id="resetColor">Vrati zadanu crvenu</button>
+    </div>
     <div class="row">
       <button id="tank" aria-pressed="false">Označi akvarij</button>
       <button id="ignore" aria-pressed="false">Ovo nije riba</button>
@@ -50,33 +66,38 @@
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const cam = $('cam'), view = $('view');
+const cam = $('cam'), view = $('view'), stage = $('stage');
 let status = null, tool = null, start = null, drawn = null, imgUrl = null;
+let frozen = null;  // id of the picture shown while waiting for a tap on the fish
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const on = id => $(id).getAttribute('aria-pressed') === 'true';
 const press = (id, v) => $(id).setAttribute('aria-pressed', v);
 for (const id of ['hd', 'slow']) {
-  press(id, localStorage.getItem(id) === 'true');
+  press(id, (localStorage.getItem(id) ?? String(id === 'hd')) === 'true');
   $(id).onclick = () => { press(id, !on(id)); localStorage.setItem(id, on(id)); };
 }
 
 const get = url => fetch(url, {signal: AbortSignal.timeout(15000)});
 
+async function show(r) {
+  const url = URL.createObjectURL(await r.blob());
+  cam.src = url;
+  await cam.decode().catch(() => {});
+  if (imgUrl) URL.revokeObjectURL(imgUrl);
+  imgUrl = url;
+  cam.style.opacity = 1;
+}
+
 // Next picture is requested only after the previous one arrived, so a slow
 // mobile link lowers the frame rate instead of building up delay.
 async function frames() {
   for (;;) {
-    if (document.hidden) { await wait(300); continue; }
+    if (document.hidden || frozen !== null) { await wait(200); continue; }
     const t = performance.now();
     try {
-      const r = await get('/frame.jpg' + (on('hd') ? '?hd=1' : ''));
+      const r = await get('/frame.jpg' + (on('hd') || zoom > 1 ? '?hd=1' : ''));
       if (!r.ok) throw 0;
-      const url = URL.createObjectURL(await r.blob());
-      cam.src = url;
-      await cam.decode().catch(() => {});
-      if (imgUrl) URL.revokeObjectURL(imgUrl);
-      imgUrl = url;
-      cam.style.opacity = 1;
+      if (frozen === null) await show(r);
     } catch { cam.style.opacity = .35; await wait(2000); }
     await wait(Math.max(0, (on('slow') ? 3000 : 200) - (performance.now() - t)));
   }
@@ -110,7 +131,7 @@ function drawBoxes() {
     if (status.zones.tank) add(status.zones.tank, 'tank');
     status.zones.ignore.forEach(b => add(b, 'ignore'));
   }
-  if (status && status.box) add(status.box, 'fish');
+  if (status && status.box && frozen === null) add(status.box, 'fish');
   if (drawn) add(drawn, 'new');
 }
 
@@ -137,10 +158,11 @@ async function poll() {
 $('lastWrap').ontoggle = () => { if ($('lastWrap').open) $('last').src = '/last.jpg?' + Date.now(); };
 $('setup').ontoggle = () => { if (!$('setup').open) setTool(null); drawBoxes(); };
 
-function setTool(t) {
-  tool = t; start = drawn = null;
-  press('tank', t === 'tank'); press('ignore', t === 'ignore');
+function setTool(t, hint = '') {
+  tool = t; start = drawn = frozen = null;
+  for (const id of ['tank', 'ignore', 'learn']) press(id, t === id);
   view.classList.toggle('draw', !!t);
+  $('hint').textContent = hint;
 }
 $('tank').onclick = () => setTool(tool === 'tank' ? null : 'tank');
 $('ignore').onclick = () => setTool(tool === 'ignore' ? null : 'ignore');
@@ -155,23 +177,129 @@ async function save(zones) {
   setTool(null); drawBoxes();
 }
 
-const point = e => {
-  const r = view.getBoundingClientRect(), c = v => Math.min(1, Math.max(0, v));
-  return [c((e.clientX - r.left) / r.width), c((e.clientY - r.top) / r.height)];
-};
-view.onpointerdown = e => { if (tool && status) { start = point(e); view.setPointerCapture(e.pointerId); e.preventDefault(); } };
-view.onpointermove = e => {
-  if (!start) return;
-  const p = point(e);
-  drawn = [Math.min(start[0], p[0]), Math.min(start[1], p[1]), Math.max(start[0], p[0]), Math.max(start[1], p[1])];
+const post = (url, data) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+  body: JSON.stringify(data), signal: AbortSignal.timeout(15000)});
+
+$('learn').onclick = async () => {
+  if (tool === 'learn') { setTool(null); return; }
+  setTool('learn', 'Zaustavljam sliku…');
+  frozen = 0;
+  try {
+    const r = await get('/frame.jpg?hd=1&freeze=1');
+    if (!r.ok) throw 0;
+    await show(r);
+    if (tool !== 'learn') return;
+    frozen = Number(r.headers.get('X-Frame-Id'));
+    $('hint').textContent = 'Zumiraj ako treba, pa dodirni najcrveniji dio borca.';
+    view.scrollIntoView({behavior: 'smooth', block: 'start'});
+  } catch { setTool(null, 'Nema slike s kamere. Pokušaj ponovno.'); }
   drawBoxes();
 };
-view.onpointercancel = () => { start = drawn = null; drawBoxes(); };
-view.onpointerup = () => {
-  const b = drawn; start = null;
-  if (!b || b[2] - b[0] < .01 || b[3] - b[1] < .01) { drawn = null; drawBoxes(); return; }
-  const z = status.zones;
-  save(tool === 'tank' ? {...z, tank: b} : {...z, ignore: [...z.ignore, b]});
+
+async function learnAt([x, y]) {
+  if (!frozen) return;
+  $('hint').textContent = 'Učim…';
+  try {
+    const r = await post('/learn', {id: frozen, x, y}), data = await r.json();
+    if (!r.ok) { $('hint').textContent = data.error; return; }
+    drawn = data.box; drawBoxes();
+    $('hint').textContent = 'Boja je naučena iz označenog dijela.';
+    await wait(2500);
+    if (tool === 'learn') setTool(null, 'Boja je naučena.');
+  } catch { $('hint').textContent = 'Boja nije spremljena. Pokušaj ponovno.'; }
+  drawBoxes();
+}
+
+$('resetColor').onclick = async () => {
+  if (!confirm('Vratiti zadanu crvenu boju?')) return;
+  const r = await post('/color/reset', {}).catch(() => null);
+  setTool(null, r && r.ok ? 'Vraćena je zadana boja.' : 'Nije uspjelo. Pokušaj ponovno.');
+};
+
+// Zoom: the stage is scaled around its top left corner and shifted by (tx, ty).
+let zoom = 1, tx = 0, ty = 0;
+function setZoom(z, x, y, fromX = x, fromY = y) {  // keeps the point under the fingers in place
+  z = Math.min(8, Math.max(1, z));
+  tx = x - (fromX - tx) * z / zoom;
+  ty = y - (fromY - ty) * z / zoom;
+  zoom = z;
+  tx = Math.min(0, Math.max(view.clientWidth * (1 - z), tx));
+  ty = Math.min(0, Math.max(view.clientHeight * (1 - z), ty));
+  stage.style.transform = `translate(${tx}px, ${ty}px) scale(${z})`;
+  stage.style.setProperty('--z', z);
+  view.classList.toggle('zoomed', z > 1);
+  $('zoom').hidden = z === 1;
+}
+$('zoom').onclick = () => setZoom(1, 0, 0);
+$('zoom').onpointerdown = e => e.stopPropagation();
+window.onresize = () => setZoom(1, 0, 0);
+view.addEventListener('wheel', e => {
+  e.preventDefault();
+  const [x, y] = local(e);
+  setZoom(zoom * Math.exp(-e.deltaY / 400), x, y);
+}, {passive: false});
+// Stops the browser from zooming or scrolling the page during a pinch or while drawing.
+for (const type of ['touchstart', 'touchmove'])
+  view.addEventListener(type, e => { if (e.touches.length > 1 || start) e.preventDefault(); }, {passive: false});
+
+const local = e => { const r = view.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+const point = e => {
+  const r = stage.getBoundingClientRect(), c = v => Math.min(1, Math.max(0, v));
+  return [c((e.clientX - r.left) / r.width), c((e.clientY - r.top) / r.height)];
+};
+const drawing = () => tool === 'tank' || tool === 'ignore';
+const fingers = new Map();
+let tap = null, lastTap = null;
+const pinch = () => {
+  const [a, b] = [...fingers.values()];
+  return {x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, d: Math.max(1, Math.hypot(a[0] - b[0], a[1] - b[1]))};
+};
+
+view.onpointerdown = e => {
+  if (e.button || fingers.size > 1) return;
+  fingers.set(e.pointerId, local(e));
+  view.setPointerCapture(e.pointerId);
+  if (fingers.size > 1) { tap = start = drawn = null; drawBoxes(); return; }
+  tap = local(e);
+  if (drawing() && status) start = point(e);
+};
+view.onpointermove = e => {
+  const old = fingers.get(e.pointerId);
+  if (!old) return;
+  const now = local(e);
+  if (tap && Math.hypot(now[0] - tap[0], now[1] - tap[1]) > 10) tap = null;
+  if (fingers.size === 2) {
+    const a = pinch();
+    fingers.set(e.pointerId, now);
+    const b = pinch();
+    setZoom(zoom * b.d / a.d, b.x, b.y, a.x, a.y);
+    return;
+  }
+  fingers.set(e.pointerId, now);
+  if (start) {
+    const p = point(e);
+    drawn = [Math.min(start[0], p[0]), Math.min(start[1], p[1]), Math.max(start[0], p[0]), Math.max(start[1], p[1])];
+    drawBoxes();
+  } else if (zoom > 1 && !drawing() && !tap) {
+    setZoom(zoom, now[0], now[1], old[0], old[1]);
+  }
+};
+view.onpointercancel = e => { fingers.delete(e.pointerId); tap = start = drawn = null; drawBoxes(); };
+view.onpointerup = e => {
+  if (!fingers.delete(e.pointerId)) return;
+  const b = drawn, began = start, wasTap = tap;
+  start = tap = null;
+  if (began) {
+    if (!b || b[2] - b[0] < .01 || b[3] - b[1] < .01) { drawn = null; drawBoxes(); return; }
+    const z = status.zones;
+    save(tool === 'tank' ? {...z, tank: b} : {...z, ignore: [...z.ignore, b]});
+  } else if (wasTap && tool === 'learn') {
+    learnAt(point(e));
+  } else if (wasTap && !tool) {  // double tap toggles zoom
+    const t = performance.now(), [x, y] = local(e);
+    if (lastTap && t - lastTap < 350) { lastTap = null; zoom > 1 ? setZoom(1, 0, 0) : setZoom(3, x, y); }
+    else lastTap = t;
+  }
 };
 
 frames(); poll();

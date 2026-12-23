@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 30s
+
+scrape_configs:
+  - job_name: aquarium
+    static_configs:
+      - targets: ["aquarium_cam:8090"]
+  # node_exporter from monitoring/rpi, running on the host network.
+  - job_name: rpi
+    static_configs:
+      - targets: ["host.docker.internal:9100"]

@@ -14,11 +14,12 @@ from urllib.parse import parse_qs, urlparse
 
 import cv2
 from camera import open_frames
-from detector import FishDetector
+from detector import FishDetector, learn_color
 
 PORT = 8090
 DATA_DIR = Path(os.getenv("AQUARIUM_DATA", "/data"))
 ZONES_FILE = DATA_DIR / "zones.json"
+COLOR_FILE = DATA_DIR / "color.json"
 LAST_PHOTO = DATA_DIR / "last_fish.jpg"
 LAST_SEEN = DATA_DIR / "last_seen.json"
 PASSWORD = os.getenv("AQUARIUM_PASSWORD", "")
@@ -31,6 +32,15 @@ FRAME_STALE_S = 15.0
 WATCHDOG_S = 180.0
 DARK_LEVEL = 18
 MAX_IGNORE = 20
+# The camera delivers 4:2:2 colour. JPEG's default 4:2:0 would halve it again,
+# which smears saturated red in particular.
+JPEG_BEST = [
+    cv2.IMWRITE_JPEG_QUALITY,
+    95,
+    cv2.IMWRITE_JPEG_SAMPLING_FACTOR,
+    cv2.IMWRITE_JPEG_SAMPLING_FACTOR_422,
+]
+JPEG_SMALL = [cv2.IMWRITE_JPEG_QUALITY, 70]
 
 
 def valid_box(box):
@@ -52,6 +62,13 @@ def parse_zones(data):
     if not isinstance(ignore, list) or len(ignore) > MAX_IGNORE or not all(map(valid_box, ignore)):
         raise ValueError("invalid ignore list")
     return {"tank": tank, "ignore": ignore}
+
+
+def parse_color(data):
+    keys = {"hue_from": 179, "hue_to": 179, "sat_min": 255, "val_min": 255}
+    if set(data) != set(keys) or not all(isinstance(data[k], int) and 0 <= data[k] <= top for k, top in keys.items()):
+        raise ValueError("invalid color")
+    return data
 
 
 def write_atomic(path, data):
@@ -80,9 +97,13 @@ class Monitor:
         self.box = None
         self.box_ts = 0.0  # monotonic
         self.dark = False
+        self.brightness = 0.0
         self.photo_ts = -PHOTO_INTERVAL_S  # monotonic
         self.last_seen = load_json(LAST_SEEN, float, None)  # wall clock
         self.zones = load_json(ZONES_FILE, parse_zones, {"tank": None, "ignore": []})
+        self.color = load_json(COLOR_FILE, parse_color, None)  # None: default red
+        self.frozen = None
+        self.frozen_id = 0
 
     def capture_loop(self):
         while True:
@@ -105,24 +126,27 @@ class Monitor:
             time.sleep(5)
 
     def detect_loop(self):
-        detector = FishDetector()
+        detector, color = FishDetector(self.color), self.color
         hits, seen_frame_ts = 0, 0.0
         while True:
             time.sleep(DETECT_INTERVAL_S)
             with self.lock:
-                frame, frame_ts, zones = self.frame, self.frame_ts, self.zones
+                frame, frame_ts, zones, new_color = self.frame, self.frame_ts, self.zones, self.color
             if frame is None or frame_ts == seen_frame_ts:
                 continue
             seen_frame_ts = frame_ts
+            if new_color is not color:
+                detector, color, hits = FishDetector(new_color), new_color, 0
             try:
-                dark = float(frame[::8, ::8].mean()) < DARK_LEVEL
+                brightness = float(frame[::8, ::8].mean())
+                dark = brightness < DARK_LEVEL
                 box = None if dark else detector.detect(frame, frame_ts, zones["tank"], zones["ignore"])
                 hits = hits + 1 if box else 0
                 with self.lock:
-                    if zones is not self.zones:  # changed meanwhile: result is outdated
+                    if zones is not self.zones or color is not self.color:  # changed meanwhile: result is outdated
                         hits = 0
                         continue
-                    self.dark = dark
+                    self.dark, self.brightness = dark, brightness
                     if hits >= 2:  # a single frame is often just a reflection
                         self.box, self.box_ts, self.last_seen = box, frame_ts, time.time()
                 if hits >= 2 and frame_ts - self.photo_ts >= PHOTO_INTERVAL_S:
@@ -137,7 +161,7 @@ class Monitor:
         half = max((box[2] - box[0]) * w, (box[3] - box[1]) * h, 100)
         x0, y0 = max(0, int(cx - half)), max(0, int(cy - half))
         crop = frame[y0 : int(cy + half), x0 : int(cx + half)]
-        ok, jpg = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        ok, jpg = cv2.imencode(".jpg", crop, JPEG_BEST)
         if ok:
             write_atomic(LAST_PHOTO, jpg.tobytes())
             write_atomic(LAST_SEEN, json.dumps(time.time()).encode())
@@ -166,23 +190,74 @@ class Monitor:
                 "box": self.box if visible else None,
                 "seen_ago": None if self.last_seen is None else max(0, time.time() - self.last_seen),
                 "zones": self.zones,
+                "color_learned": self.color is not None,
             }
 
-    def jpeg(self, hd):
+    def metrics(self):
+        """Prometheus text format. Values that are unknown right now are left out."""
         with self.lock:
-            frame = self.frame if self.online() else None
-        if frame is None:
-            return None
+            online = self.online()
+            box = self.box if online and time.monotonic() - self.box_ts < 3 else None
+            values = {"camera_online": int(online)}
+            if online:
+                values["fish_visible"] = int(box is not None)
+                values["brightness_ratio"] = round(self.brightness / 255, 4)
+            if box:
+                _, top, _, bottom = self.zones["tank"] or (0, 0, 1, 1)
+                height = (bottom - (box[1] + box[3]) / 2) / (bottom - top)
+                values["fish_height_ratio"] = round(min(1.0, max(0.0, height)), 4)
+            if self.last_seen is not None:
+                values["fish_last_seen_timestamp_seconds"] = round(self.last_seen, 1)
+        return "".join(f"# TYPE aquarium_{k} gauge\naquarium_{k} {v}\n" for k, v in values.items())
+
+    def freeze(self):
+        """Keep the current frame, so a tap refers to the picture the user saw."""
+        with self.lock:
+            if not self.online():
+                return None, 0
+            self.frozen = self.frame
+            self.frozen_id += 1
+            return self.frozen, self.frozen_id
+
+    def live(self):
+        with self.lock:
+            return self.frame if self.online() else None
+
+    @staticmethod
+    def jpeg(frame, hd):
         if not hd and frame.shape[1] > 640:
             height = round(frame.shape[0] * 640 / frame.shape[1])
             frame = cv2.resize(frame, (640, height), interpolation=cv2.INTER_AREA)
-        ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85 if hd else 65])
+        ok, jpg = cv2.imencode(".jpg", frame, JPEG_BEST if hd else JPEG_SMALL)
         return jpg.tobytes() if ok else None
 
     def set_zones(self, zones):
         write_atomic(ZONES_FILE, json.dumps(zones).encode())
         with self.lock:
             self.zones = zones
+        self.forget_sightings()
+
+    def learn(self, frozen_id, x, y):
+        with self.lock:
+            frame = self.frozen if frozen_id == self.frozen_id else None
+        if frame is None:
+            raise ValueError("Slika je zastarjela. Pokušaj ponovno.")
+        color, box = learn_color(frame, x, y)
+        write_atomic(COLOR_FILE, json.dumps(color).encode())
+        with self.lock:
+            self.color = color
+        self.forget_sightings()
+        print(f"[server] learned colour {color}")
+        return box
+
+    def reset_color(self):
+        COLOR_FILE.unlink(missing_ok=True)
+        with self.lock:
+            self.color = None
+        self.forget_sightings()
+
+    def forget_sightings(self):
+        with self.lock:
             # Earlier sightings may have been the very thing now marked as not a fish.
             self.box = self.last_seen = None
             self.photo_ts = -PHOTO_INTERVAL_S
@@ -228,15 +303,28 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/healthz":
             self.reply(200 if self.monitor.online() else 503, b"{}")
             return
+        if url.path == "/metrics":  # numbers only, no login so Prometheus can read it
+            self.reply(200, self.monitor.metrics().encode(), "text/plain; version=0.0.4")
+            return
         if not self.authorized():
             return
-        if url.path == "/":
+        if url.path == "/grafana":
+            host = urlparse(f"//{self.headers.get('Host', '')}").hostname or "localhost"
+            self.reply(302, headers=[("Location", f"http://{host}:{os.getenv('GRAFANA_PORT', '3001')}/")])
+        elif url.path == "/":
             self.reply(200, INDEX, "text/html; charset=utf-8")
         elif url.path == "/status":
             self.reply(200, json.dumps(self.monitor.status()).encode())
         elif url.path == "/frame.jpg":
-            jpg = self.monitor.jpeg(parse_qs(url.query).get("hd") == ["1"])
-            self.reply(200, jpg, "image/jpeg") if jpg else self.reply(503, b"{}")
+            query = parse_qs(url.query)
+            headers = []
+            if query.get("freeze") == ["1"]:
+                frame, frozen_id = self.monitor.freeze()
+                headers = [("X-Frame-Id", str(frozen_id))]
+            else:
+                frame = self.monitor.live()
+            jpg = None if frame is None else self.monitor.jpeg(frame, query.get("hd") == ["1"])
+            self.reply(200, jpg, "image/jpeg", headers) if jpg else self.reply(503, b"{}")
         elif url.path == "/last.jpg" and LAST_PHOTO.exists():
             self.reply(200, LAST_PHOTO.read_bytes(), "image/jpeg")
         else:
@@ -247,19 +335,28 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         # Requiring JSON makes browsers preflight, and so block, cross-site posts.
-        if self.path != "/zones" or self.headers.get("Content-Type") != "application/json":
+        if self.path not in ("/zones", "/learn", "/color/reset") or self.headers.get("Content-Type") != "application/json":
             self.reply(404, b"{}")
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 10000:
                 raise ValueError("bad length")
-            zones = parse_zones(json.loads(self.rfile.read(length)))
-        except ValueError as exc:
+            data = json.loads(self.rfile.read(length))
+            result = {}
+            if self.path == "/zones":
+                self.monitor.set_zones(parse_zones(data))
+            elif self.path == "/learn":
+                x, y = data["x"], data["y"]
+                if not all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in (x, y)):
+                    raise ValueError("bad point")
+                result = {"box": self.monitor.learn(data["id"], x, y)}
+            else:
+                self.monitor.reset_color()
+        except (ValueError, KeyError, TypeError) as exc:
             self.reply(400, json.dumps({"error": str(exc)}).encode())
             return
-        self.monitor.set_zones(zones)
-        self.reply(200, b"{}")
+        self.reply(200, json.dumps(result).encode())
 
 
 def main():

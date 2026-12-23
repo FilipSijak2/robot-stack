@@ -26,13 +26,40 @@ i ponovno pokreni `on`; korisničko ime može biti bilo što.
 - [ ] `sudo systemctl enable docker tailscaled`
 - [ ] Učvrsti kameru okomito na staklo, bez odsjaja lampe i prozora.
 - [ ] Stavi lampu akvarija na timer. U mraku se ništa ne vidi.
-- [ ] Na stranici pod *Podešavanje prepoznavanja* označi akvarij i crvene stvari koje nisu riba.
+- [ ] Na stranici pod *Podešavanje prepoznavanja* nauči boju borca, označi akvarij i stvari koje nisu riba.
 - [ ] Na mobitelu ugasi Wi-Fi i provjeri da stranica radi preko mobilne mreže.
 - [ ] Isključi i uključi struju Raspberryju i provjeri da se stranica sama vrati.
 
+## Slika
+
+*Najbolja kvaliteta* šalje puni kadar senzora boje (1280x800 na D455) uz minimalnu kompresiju.
+To na mobilnoj mreži može potrošiti više GB na sat; *Štedi podatke* šalje jednu sliku svake 3 sekunde.
+Zumira se s dva prsta ili dvostrukim dodirom. Dok je slika zumirana, uvijek stiže u punoj kvaliteti.
+
+## Metrike
+
+`on` pokreće i Prometheus te Grafanu na `http://<tailscale-ip>:3001` (port: `AQUARIUM_GRAFANA_PORT`).
+Grafana je samo za gledanje, bez prijave. Podaci se čuvaju 60 dana, najviše oko 1 GB.
+
+Metrike Raspberryja daje `node_exporter` iz `monitoring/rpi`. Ako njih nema, a akvarij se vidi, provjeri
+blokira li vatrozid promet iz Dockera prema portu 9100. Za status napajanja može trebati i
+`rpi-robot-metrics.service`, vidi [monitoring/README.md](../monitoring/README.md).
+
+Postojeća Grafana može prikazati isto: njezinom Prometheusu dodaj
+
+```yaml
+- job_name: aquarium
+  static_configs:
+    - targets: ["<pi-ip>:8090"]
+```
+
+i uvezi `monitoring/grafana/dashboards/aquarium.json` (*Dashboards > New > Import*).
+
 ## Prepoznavanje
 
-Traži crvene mrlje i daje prednost onima koje se miču. Boja se podešava u `.env`:
+Traži mrlje u boji borca i daje prednost onima koje se miču. Boju je najlakše naučiti dodirom:
+*Nauči boju borca* zaustavi sliku, zatim dodirni borca. Naučena boja ima prednost pred `.env`,
+a *Vrati zadanu crvenu* vraća ove vrijednosti:
 
 | Varijabla | Zadano | Kada mijenjati |
 | --- | --- | --- |

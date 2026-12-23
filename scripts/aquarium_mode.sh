@@ -19,18 +19,26 @@ health() {
 
 case "${1:-}" in
 on)
-	# Build first: if it fails, the robot stack is left as it was.
+	# Build and download first: if that fails, the robot stack is left as it was.
 	aquarium build
+	aquarium pull --ignore-buildable
 	# "down", not "stop": stopped containers with restart: always come back
 	# after a power cut and would take the camera and enable the motor driver.
 	docker compose down
 	aquarium up -d
+	# Raspberry Pi metrics. Shared with the robot, so "off" leaves it running.
+	if ! docker inspect rpi_node_exporter >/dev/null 2>&1; then
+		docker compose -f monitoring/rpi/docker-compose.exporters.yaml up -d ||
+			echo "WARN: node_exporter did not start; Raspberry Pi metrics will be missing." >&2
+	fi
 	echo "Waiting for the camera..."
 	for _ in $(seq 1 45); do
 		if [ "$(health)" = healthy ]; then
 			ip="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
 			port="$(aquarium port aquarium_cam 8090 | head -n1)"
 			echo "Aquarium camera is running: http://${ip:-<pi-ip>}:${port##*:}"
+			port="$(aquarium port grafana 3000 | head -n1)"
+			echo "Grafana:                    http://${ip:-<pi-ip>}:${port##*:}"
 			exit 0
 		fi
 		sleep 2
