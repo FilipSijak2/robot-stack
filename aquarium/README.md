@@ -37,6 +37,12 @@ i ponovno pokreni `on`; korisničko ime može biti bilo što.
 To na mobilnoj mreži može potrošiti više GB na sat; *Štedi podatke* šalje jednu sliku svake 3 sekunde.
 Zumira se s dva prsta ili dvostrukim dodirom. Dok je slika zumirana, uvijek stiže u punoj kvaliteti.
 
+## Ekspozicija
+
+*Automatski* mjeri svjetlo samo unutar označenog akvarija, pa ga prvo označi. Ako lampa i dalje
+stvara bijele mrlje, prebaci na *Ručno* i smanji klizačem. Ručna vrijednost se ne prilagođava dobu dana.
+Ekspozicija mijenja boje, zato nakon nje ponovno nauči boju borca.
+
 ## Metrike
 
 `on` pokreće i Prometheus te Grafanu na `http://<tailscale-ip>:3001` (port: `AQUARIUM_GRAFANA_PORT`).

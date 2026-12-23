@@ -23,7 +23,37 @@ def disable_usb_autosuspend():
             print(f"[camera] could not disable USB autosuspend: {exc}")
 
 
-def realsense_frames():
+def slider_to_exposure(value, gain_min, gain_max):
+    """Map the 0..100 slider to (exposure in 100 us units, gain).
+
+    Up to 80 only the exposure time grows (0.2 to 66 ms, what 15 fps allows);
+    the noisier gain is raised above that.
+    """
+    low_gain = min(gain_max, max(gain_min, 16))
+    exposure = round(2 * 330 ** (min(value, 80) / 80))
+    gain = low_gain + (gain_max - low_gain) * max(0, value - 80) / 20
+    return exposure, round(gain)
+
+
+def apply_exposure(rs, sensor, settings, width, height):
+    """Raises RuntimeError when the camera refuses."""
+    if not settings["auto"]:
+        limits = sensor.get_option_range(rs.option.gain)
+        exposure, gain = slider_to_exposure(settings["value"], limits.min, limits.max)
+        sensor.set_option(rs.option.enable_auto_exposure, 0)
+        sensor.set_option(rs.option.exposure, exposure)
+        sensor.set_option(rs.option.gain, gain)
+        return
+    sensor.set_option(rs.option.enable_auto_exposure, 1)
+    # Meter on the tank only, otherwise a dark room makes the tank burn out.
+    x0, y0, x1, y1 = settings["tank"] or (0, 0, 1, 1)
+    roi = rs.region_of_interest()
+    roi.min_x, roi.min_y = int(x0 * (width - 1)), int(y0 * (height - 1))
+    roi.max_x, roi.max_y = int(x1 * (width - 1)), int(y1 * (height - 1))
+    sensor.as_roi_sensor().set_region_of_interest(roi)
+
+
+def realsense_frames(get_settings, report):
     import pyrealsense2 as rs
 
     disable_usb_autosuspend()
@@ -45,8 +75,24 @@ def realsense_frames():
 
     profile = pipeline.start(config)
     print(f"[camera] streaming {width}x{height}@{fps}")
+    sensor = profile.get_device().first_color_sensor()
+    applied, attempts, count = None, 0, 0
     try:
         while True:
+            count += 1
+            wanted = get_settings()
+            # The metering region is refused during the first frames, so wait and retry.
+            if wanted != applied and count % 15 == 0:
+                try:
+                    apply_exposure(rs, sensor, wanted, width, height)
+                    applied, attempts = wanted, 0
+                    report(None)
+                except RuntimeError as exc:
+                    attempts += 1
+                    if attempts >= 5:
+                        print(f"[camera] exposure {wanted} refused: {exc}")
+                        applied, attempts = wanted, 0
+                        report("Kamera nije prihvatila ekspoziciju.")
             try:
                 color = pipeline.wait_for_frames(5000).get_color_frame()
             except RuntimeError:
@@ -83,6 +129,7 @@ def opencv_frames(source):
         cap.release()
 
 
-def open_frames():
+def open_frames(get_settings, report):
+    """get_settings returns the exposure settings; report receives an error text or None."""
     source = os.getenv("AQUARIUM_SOURCE", "realsense")
-    return realsense_frames() if source == "realsense" else opencv_frames(source)
+    return realsense_frames(get_settings, report) if source == "realsense" else opencv_frames(source)

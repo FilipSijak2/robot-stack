@@ -29,6 +29,9 @@
   button { flex: 1 1 140px; min-height: 46px; padding: 8px 12px; border: 1px solid #2f5263; border-radius: 10px;
     background: #14323f; color: inherit; font: inherit; }
   button[aria-pressed=true] { background: #ffd166; color: #1c1600; border-color: #ffd166; }
+  input[type=range] { width: 100%; height: 44px; accent-color: #ffd166; }
+  #expWrap[hidden] { display: none; }
+  .ends { display: flex; justify-content: space-between; color: #a9bfc8; margin-top: -8px; }
   a { color: #5fc9e8; }
   details { margin-top: 14px; border-top: 1px solid #1d3e4c; padding-top: 10px; }
   summary { padding: 8px 2px; cursor: pointer; }
@@ -50,6 +53,18 @@
   </div>
   <p><a href="/grafana">Metrike i povijest</a></p>
   <details id="lastWrap"><summary>Zadnja fotka borca</summary><img id="last" alt="Zadnja snimljena fotka borca"></details>
+  <details id="light">
+    <summary>Ekspozicija</summary>
+    <div class="row">
+      <button id="expAuto" aria-pressed="true">Automatski</button>
+      <button id="expManual" aria-pressed="false">Ručno</button>
+    </div>
+    <p id="expText"></p>
+    <div id="expWrap" hidden>
+      <input type="range" id="exp" min="0" max="100" aria-label="Ekspozicija">
+      <div class="ends"><span>Tamnije</span><span>Svjetlije</span></div>
+    </div>
+  </details>
   <details id="setup">
     <summary>Podešavanje prepoznavanja</summary>
     <p>Za boju dodirni borca na zaustavljenoj slici. Za ostalo prstom povuci pravokutnik. Slika se može zumirati s dva prsta.</p>
@@ -142,6 +157,7 @@ function showStatus() {
     : s.visible ? `Borac je ${where(s.box)}` : 'Ne vidim borca';
   $('sub').textContent = !s.online ? `${s.error}. Pokušavam ponovno.`
     : s.visible ? '' : s.seen_ago === null ? 'Još nije prepoznat.' : `Zadnji put viđen ${ago(s.seen_ago)}.`;
+  if (performance.now() > expHold) showExposure(s.exposure, s.exposure_error);
   drawBoxes();
 }
 
@@ -215,6 +231,31 @@ $('resetColor').onclick = async () => {
   const r = await post('/color/reset', {}).catch(() => null);
   setTool(null, r && r.ok ? 'Vraćena je zadana boja.' : 'Nije uspjelo. Pokušaj ponovno.');
 };
+
+// While the user is changing the exposure, status replies must not move the slider back.
+let expHold = 0, expTimer = null;
+function showExposure({auto, value}, error) {
+  press('expAuto', auto); press('expManual', !auto);
+  $('expWrap').hidden = auto;
+  $('exp').value = value;
+  $('expText').textContent = error ? error
+    : !auto ? 'Namjesti tako da se borcu vidi boja, bez bijelih mrlja. Nakon promjene ponovno nauči boju.'
+    : status.zones.tank ? 'Kamera mjeri svjetlo samo unutar označenog akvarija.'
+    : 'Označi akvarij pod „Podešavanje prepoznavanja” da kamera mjeri svjetlo samo u njemu.';
+}
+function setExposure(auto) {
+  const data = {auto, value: Number($('exp').value)};
+  expHold = performance.now() + 3000;
+  if (status) { status.exposure = data; showExposure(data, null); }
+  clearTimeout(expTimer);
+  expTimer = setTimeout(async () => {
+    const r = await post('/exposure', data).catch(() => null);
+    if (!r || !r.ok) $('expText').textContent = 'Nije spremljeno. Pokušaj ponovno.';
+  }, 150);
+}
+$('expAuto').onclick = () => setExposure(true);
+$('expManual').onclick = () => setExposure(false);
+$('exp').oninput = () => setExposure(false);
 
 // Zoom: the stage is scaled around its top left corner and shifted by (tx, ty).
 let zoom = 1, tx = 0, ty = 0;

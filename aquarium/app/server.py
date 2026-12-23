@@ -20,6 +20,7 @@ PORT = 8090
 DATA_DIR = Path(os.getenv("AQUARIUM_DATA", "/data"))
 ZONES_FILE = DATA_DIR / "zones.json"
 COLOR_FILE = DATA_DIR / "color.json"
+EXPOSURE_FILE = DATA_DIR / "exposure.json"
 LAST_PHOTO = DATA_DIR / "last_fish.jpg"
 LAST_SEEN = DATA_DIR / "last_seen.json"
 PASSWORD = os.getenv("AQUARIUM_PASSWORD", "")
@@ -71,6 +72,17 @@ def parse_color(data):
     return data
 
 
+def parse_exposure(data):
+    if (
+        set(data) != {"auto", "value"}
+        or not isinstance(data["auto"], bool)
+        or type(data["value"]) is not int
+        or not 0 <= data["value"] <= 100
+    ):
+        raise ValueError("invalid exposure")
+    return data
+
+
 def write_atomic(path, data):
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(data)
@@ -102,15 +114,31 @@ class Monitor:
         self.last_seen = load_json(LAST_SEEN, float, None)  # wall clock
         self.zones = load_json(ZONES_FILE, parse_zones, {"tank": None, "ignore": []})
         self.color = load_json(COLOR_FILE, parse_color, None)  # None: default red
+        self.exposure = load_json(EXPOSURE_FILE, parse_exposure, {"auto": True, "value": 50})
+        self.exposure_error = None
         self.frozen = None
         self.frozen_id = 0
+
+    def camera_settings(self):
+        with self.lock:
+            # The tank only matters for automatic metering.
+            return {**self.exposure, "tank": self.zones["tank"] if self.exposure["auto"] else None}
+
+    def set_exposure_error(self, text):
+        with self.lock:
+            self.exposure_error = text
+
+    def set_exposure(self, exposure):
+        write_atomic(EXPOSURE_FILE, json.dumps(exposure).encode())
+        with self.lock:
+            self.exposure = exposure
 
     def capture_loop(self):
         while True:
             self.alive_ts = time.monotonic()
             frames = None
             try:
-                frames = open_frames()
+                frames = open_frames(self.camera_settings, self.set_exposure_error)
                 for frame in frames:
                     now = time.monotonic()
                     with self.lock:
@@ -190,6 +218,8 @@ class Monitor:
                 "box": self.box if visible else None,
                 "seen_ago": None if self.last_seen is None else max(0, time.time() - self.last_seen),
                 "zones": self.zones,
+                "exposure": self.exposure,
+                "exposure_error": self.exposure_error,
                 "color_learned": self.color is not None,
             }
 
@@ -335,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         # Requiring JSON makes browsers preflight, and so block, cross-site posts.
-        if self.path not in ("/zones", "/learn", "/color/reset") or self.headers.get("Content-Type") != "application/json":
+        if self.path not in ("/zones", "/learn", "/color/reset", "/exposure") or self.headers.get("Content-Type") != "application/json":
             self.reply(404, b"{}")
             return
         try:
@@ -346,6 +376,8 @@ class Handler(BaseHTTPRequestHandler):
             result = {}
             if self.path == "/zones":
                 self.monitor.set_zones(parse_zones(data))
+            elif self.path == "/exposure":
+                self.monitor.set_exposure(parse_exposure(data))
             elif self.path == "/learn":
                 x, y = data["x"], data["y"]
                 if not all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in (x, y)):

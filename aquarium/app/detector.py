@@ -9,6 +9,10 @@ import numpy as np
 WORK_WIDTH = 640
 # Fish colour that stays put this long (plants, heater light) loses most of its score.
 STATIC_TAU_S = 1800.0
+# Beyond this many pixels a bigger blob is no better a candidate.
+FULL_AREA = 400
+# A blob longer than this share of the tank is wood, roots or a plant.
+MAX_LENGTH = 0.35
 
 
 def default_color():
@@ -123,14 +127,19 @@ class FishDetector:
         self.static += alpha * (red - self.static)
         self.last_ts = ts
 
+        max_length = MAX_LENGTH * sw * (tank[2] - tank[0] if tank else 1.0)
         best, best_score = None, 0.0
         count, labels, stats, centers = cv2.connectedComponentsWithStats(mask)
         for i in range(1, count):
             x, y, bw, bh, area = stats[i]
-            if area < 80 or area > 0.1 * sw * sh:
+            if area < 80 or area > 0.1 * sw * sh or max(bw, bh) > max_length:
                 continue
-            novelty = 1.0 - float(self.static[labels == i].mean())
-            score = math.sqrt(area) * (0.15 + novelty)
+            blob = labels == i
+            novelty = 1.0 - float(self.static[blob].mean())
+            # The fish is a compact, vivid patch; reddish roots are sparse and dull.
+            _, sat, val = hsv[blob].mean(axis=0) / 255.0
+            compact = area / (bw * bh)
+            score = math.sqrt(min(area, FULL_AREA)) * compact * sat * val * (0.15 + novelty)
             if self.last_center is not None and math.dist(self.last_center, centers[i]) < 0.12 * sw:
                 score *= 1.3
             if score > best_score:
