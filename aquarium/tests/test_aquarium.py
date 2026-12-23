@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "app"))
 
 import camera
 from detector import FishDetector, color_mask, learn_color, to_work_hsv
+from enhance import merge_frames, zoom_crop
 from server import parse_exposure, parse_zones
 
 RED, PLANT = (40, 30, 200), (30, 20, 190)
@@ -49,6 +50,32 @@ def test_small_vivid_fish_beats_sparse_dull_roots():
     for i in range(12):  # reddish brown, larger than the fish in total
         cv2.line(img, (200 + i * 14, 450), (260 + i * 10, 620), (60, 85, 150), 8)
     assert center(FishDetector().detect(img, 0)) == pytest.approx((1000, 300), abs=5)
+
+
+def test_resting_fish_stays_selected_after_tap():
+    # Same red everywhere; the user pointed at the smaller blob, which never moves.
+    d = FishDetector(position=(800 / 1280, 300 / 720))
+    img = tank((800, 300), plant=(100, 500))
+    for i in range(60):
+        box = d.detect(img, i * 120.0)
+    assert center(box) == pytest.approx((800, 300), abs=5)
+
+
+def test_merge_removes_noise_but_not_motion():
+    rng = np.random.default_rng(0)
+    noisy = [np.clip(tank((x, 300)) + rng.normal(0, 8, (720, 1280, 3)), 0, 255).astype(np.uint8) for x in range(300, 1000, 100)]
+    merged = merge_frames(noisy[-1], noisy[:-1])
+    clean = tank((900, 300))
+    assert cv2.PSNR(merged, clean) > cv2.PSNR(noisy[-1], clean) + 5
+    assert merged[300, 900, 2] > 170  # fish is where it is now
+    assert merged[300, 500, 2] < 90  # and left no ghost behind
+
+
+@pytest.mark.parametrize("box", [[0, 0, 1, 1], [0.99, 0.99, 1, 1], [0.4, 0.4, 0.6, 0.6]])
+def test_zoom_crop_bounds(box):
+    picture, exact = zoom_crop([tank()] * 3, box, 5000)
+    assert picture.shape[1] <= 1920 and picture.shape[0] > 0
+    assert exact[0] <= box[0] and exact[2] >= box[2] - 1e-6
 
 
 def test_resting_fish_is_still_found():

@@ -12,12 +12,14 @@
   #view { position: relative; background: #061219; border-radius: 10px; overflow: hidden; min-height: 200px;
     touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   #view.zoomed { touch-action: none; cursor: grab; }
-  #stage { position: relative; transform-origin: 0 0; --z: 1; }
+  #stage { position: relative; transform-origin: 0 0; }
+  #view #detail { position: absolute; max-width: none; }
+  #detail[hidden] { display: none; }
   #zoom { position: absolute; right: 8px; bottom: 8px; flex: none; min-height: 40px; background: #0b1f2acc; }
   #view img { display: block; width: 100%; }
   #view.draw { touch-action: none; cursor: crosshair; outline: 3px solid #ffd166; }
-  .box { position: absolute; border: calc(2px / var(--z)) solid; border-radius: calc(6px / var(--z)); pointer-events: none; }
-  .fish { border-color: #ff5a4f; box-shadow: 0 0 0 1px #0008; transition: all .3s; }
+  .box { position: absolute; border: 2px solid; border-radius: 6px; pointer-events: none; }
+  .fish { border-color: #ff5a4f; box-shadow: 0 0 0 1px #0008; }
   .tank { border-color: #5fc9e8; border-style: dashed; }
   .ignore { border-color: #aab7bd; background: #0007; }
   .new { border-color: #ffd166; }
@@ -41,7 +43,8 @@
 <body>
 <main>
   <div id="view">
-    <div id="stage"><img id="cam" alt="Slika akvarija uživo" draggable="false"><div id="boxes"></div></div>
+    <div id="stage"><img id="cam" alt="Slika akvarija uživo" draggable="false"><img id="detail" alt="" draggable="false" hidden></div>
+    <div id="boxes"></div>
     <button id="zoom" hidden>Cijela slika</button>
   </div>
   <p id="hint" role="status"></p>
@@ -50,6 +53,7 @@
   <div class="row">
     <button id="hd" aria-pressed="false">Najbolja kvaliteta</button>
     <button id="slow" aria-pressed="false">Štedi podatke</button>
+    <button id="marks" aria-pressed="true">Prikaži oznake</button>
   </div>
   <p><a href="/grafana">Metrike i povijest</a></p>
   <details id="lastWrap"><summary>Zadnja fotka borca</summary><img id="last" alt="Zadnja snimljena fotka borca"></details>
@@ -84,12 +88,14 @@ const $ = id => document.getElementById(id);
 const cam = $('cam'), view = $('view'), stage = $('stage');
 let status = null, tool = null, start = null, drawn = null, imgUrl = null;
 let frozen = null;  // id of the picture shown while waiting for a tap on the fish
+// The stage is scaled around its top left corner and shifted by (tx, ty).
+let zoom = 1, tx = 0, ty = 0;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const on = id => $(id).getAttribute('aria-pressed') === 'true';
 const press = (id, v) => $(id).setAttribute('aria-pressed', v);
-for (const id of ['hd', 'slow']) {
-  press(id, (localStorage.getItem(id) ?? String(id === 'hd')) === 'true');
-  $(id).onclick = () => { press(id, !on(id)); localStorage.setItem(id, on(id)); };
+for (const id of ['hd', 'slow', 'marks']) {
+  press(id, (localStorage.getItem(id) ?? String(id !== 'slow')) === 'true');
+  $(id).onclick = () => { press(id, !on(id)); localStorage.setItem(id, on(id)); drawBoxes(); };
 }
 
 const get = url => fetch(url, {signal: AbortSignal.timeout(15000)});
@@ -103,6 +109,29 @@ async function show(r) {
   cam.style.opacity = 1;
 }
 
+const pace = t => wait(Math.max(0, (on('slow') ? 3000 : 200) - (performance.now() - t)));
+let backdropAt = 0, detailUrl = null;
+
+// The visible part, sent by the server in full resolution with the noise removed.
+async function showDetail() {
+  const w = view.clientWidth * zoom, h = view.clientHeight * zoom, m = .1;  // margin for small pans
+  const c = v => Math.min(1, Math.max(0, v)), vw = 1 / zoom;
+  const box = [c(-tx / w - vw * m), c(-ty / h - vw * m), c(-tx / w + vw * (1 + m)), c(-ty / h + vw * (1 + m))];
+  const width = Math.round((box[2] - box[0]) * w * (window.devicePixelRatio || 1));
+  const r = await get(`/zoom.jpg?w=${width}&box=${box.map(v => v.toFixed(4))}`);
+  if (!r.ok) throw 0;
+  const url = URL.createObjectURL(await r.blob()), next = new Image();
+  next.src = url;
+  await next.decode().catch(() => {});
+  if (zoom === 1 || frozen !== null) { URL.revokeObjectURL(url); return; }
+  const [x0, y0, x1, y1] = r.headers.get('X-Box').split(',').map(Number), d = $('detail');
+  d.src = url;
+  Object.assign(d.style, {left: x0 * 100 + '%', top: y0 * 100 + '%', width: (x1 - x0) * 100 + '%', height: (y1 - y0) * 100 + '%'});
+  d.hidden = false;
+  if (detailUrl) URL.revokeObjectURL(detailUrl);
+  detailUrl = url;
+}
+
 // Next picture is requested only after the previous one arrived, so a slow
 // mobile link lowers the frame rate instead of building up delay.
 async function frames() {
@@ -110,11 +139,15 @@ async function frames() {
     if (document.hidden || frozen !== null) { await wait(200); continue; }
     const t = performance.now();
     try {
+      if (zoom > 1) await showDetail();
+      // While zoomed the whole picture is only the backdrop seen when panning.
+      if (zoom > 1 && t - backdropAt < 3000) { await pace(t); continue; }
+      backdropAt = t;
       const r = await get('/frame.jpg' + (on('hd') || zoom > 1 ? '?hd=1' : ''));
       if (!r.ok) throw 0;
       if (frozen === null) await show(r);
     } catch { cam.style.opacity = .35; await wait(2000); }
-    await wait(Math.max(0, (on('slow') ? 3000 : 200) - (performance.now() - t)));
+    await pace(t);
   }
 }
 
@@ -135,18 +168,20 @@ function where([x0, y0, x1, y1]) {
 
 function drawBoxes() {
   $('boxes').textContent = '';
-  const add = (b, cls) => {
+  const W = view.clientWidth * zoom, H = view.clientHeight * zoom;
+  const add = (b, cls, pad = 0) => {
     const e = document.createElement('div');
     e.className = 'box ' + cls;
-    Object.assign(e.style, {left: b[0] * 100 + '%', top: b[1] * 100 + '%',
-      width: (b[2] - b[0]) * 100 + '%', height: (b[3] - b[1]) * 100 + '%'});
+    Object.assign(e.style, {left: tx + b[0] * W - pad + 'px', top: ty + b[1] * H - pad + 'px',
+      width: (b[2] - b[0]) * W + 2 * pad + 'px', height: (b[3] - b[1]) * H + 2 * pad + 'px'});
     $('boxes').append(e);
   };
-  if (status && $('setup').open) {
+  const marks = status && on('marks');
+  if (marks && $('setup').open) {
     if (status.zones.tank) add(status.zones.tank, 'tank');
     status.zones.ignore.forEach(b => add(b, 'ignore'));
   }
-  if (status && status.box && frozen === null) add(status.box, 'fish');
+  if (marks && status.box && frozen === null) add(status.box, 'fish', 6);
   if (drawn) add(drawn, 'new');
 }
 
@@ -200,6 +235,7 @@ $('learn').onclick = async () => {
   if (tool === 'learn') { setTool(null); return; }
   setTool('learn', 'Zaustavljam sliku…');
   frozen = 0;
+  $('detail').hidden = true;  // the frozen picture must stay visible
   try {
     const r = await get('/frame.jpg?hd=1&freeze=1');
     if (!r.ok) throw 0;
@@ -257,8 +293,6 @@ $('expAuto').onclick = () => setExposure(true);
 $('expManual').onclick = () => setExposure(false);
 $('exp').oninput = () => setExposure(false);
 
-// Zoom: the stage is scaled around its top left corner and shifted by (tx, ty).
-let zoom = 1, tx = 0, ty = 0;
 function setZoom(z, x, y, fromX = x, fromY = y) {  // keeps the point under the fingers in place
   z = Math.min(8, Math.max(1, z));
   tx = x - (fromX - tx) * z / zoom;
@@ -267,9 +301,10 @@ function setZoom(z, x, y, fromX = x, fromY = y) {  // keeps the point under the 
   tx = Math.min(0, Math.max(view.clientWidth * (1 - z), tx));
   ty = Math.min(0, Math.max(view.clientHeight * (1 - z), ty));
   stage.style.transform = `translate(${tx}px, ${ty}px) scale(${z})`;
-  stage.style.setProperty('--z', z);
   view.classList.toggle('zoomed', z > 1);
+  drawBoxes();
   $('zoom').hidden = z === 1;
+  if (z === 1) { $('detail').hidden = true; backdropAt = 0; }
 }
 $('zoom').onclick = () => setZoom(1, 0, 0);
 $('zoom').onpointerdown = e => e.stopPropagation();

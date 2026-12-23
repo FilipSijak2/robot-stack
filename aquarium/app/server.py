@@ -8,6 +8,7 @@ import signal
 import sys
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -15,6 +16,7 @@ from urllib.parse import parse_qs, urlparse
 import cv2
 from camera import open_frames
 from detector import FishDetector, learn_color
+from enhance import zoom_crop
 
 PORT = 8090
 DATA_DIR = Path(os.getenv("AQUARIUM_DATA", "/data"))
@@ -33,6 +35,7 @@ FRAME_STALE_S = 15.0
 WATCHDOG_S = 180.0
 DARK_LEVEL = 18
 MAX_IGNORE = 20
+ZOOM_FRAMES = 8  # about half a second
 # The camera delivers 4:2:2 colour. JPEG's default 4:2:0 would halve it again,
 # which smears saturated red in particular.
 JPEG_BEST = [
@@ -83,6 +86,11 @@ def parse_exposure(data):
     return data
 
 
+def parse_last_seen(data):
+    x, y = data["position"]
+    return {"time": float(data["time"]), "position": (float(x), float(y))}
+
+
 def write_atomic(path, data):
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(data)
@@ -103,6 +111,7 @@ class Monitor:
     def __init__(self):
         self.lock = threading.Lock()
         self.frame = None
+        self.recent = deque(maxlen=ZOOM_FRAMES)
         self.frame_ts = 0.0  # monotonic
         self.alive_ts = time.monotonic()
         self.error = "Kamera se pokreće"
@@ -111,7 +120,10 @@ class Monitor:
         self.dark = False
         self.brightness = 0.0
         self.photo_ts = -PHOTO_INTERVAL_S  # monotonic
-        self.last_seen = load_json(LAST_SEEN, float, None)  # wall clock
+        seen = load_json(LAST_SEEN, parse_last_seen, None)
+        self.last_seen = seen["time"] if seen else None  # wall clock
+        # Where to look first after a restart or after the user pointed at the fish.
+        self.position = seen["position"] if seen else None
         self.zones = load_json(ZONES_FILE, parse_zones, {"tank": None, "ignore": []})
         self.color = load_json(COLOR_FILE, parse_color, None)  # None: default red
         self.exposure = load_json(EXPOSURE_FILE, parse_exposure, {"auto": True, "value": 50})
@@ -143,6 +155,7 @@ class Monitor:
                     now = time.monotonic()
                     with self.lock:
                         self.frame, self.frame_ts, self.error = frame, now, None
+                        self.recent.append(frame)
                     self.alive_ts = now
             except Exception as exc:  # any driver error means: reconnect
                 print(f"[camera] {type(exc).__name__}: {exc}")
@@ -154,7 +167,11 @@ class Monitor:
             time.sleep(5)
 
     def detect_loop(self):
-        detector, color = FishDetector(self.color), self.color
+        def new_detector():
+            # A position is only trusted together with a colour the user confirmed.
+            return FishDetector(self.color, self.position if self.color else None)
+
+        detector, color = new_detector(), self.color
         hits, seen_frame_ts = 0, 0.0
         while True:
             time.sleep(DETECT_INTERVAL_S)
@@ -164,7 +181,7 @@ class Monitor:
                 continue
             seen_frame_ts = frame_ts
             if new_color is not color:
-                detector, color, hits = FishDetector(new_color), new_color, 0
+                detector, color, hits = new_detector(), new_color, 0
             try:
                 brightness = float(frame[::8, ::8].mean())
                 dark = brightness < DARK_LEVEL
@@ -177,6 +194,7 @@ class Monitor:
                     self.dark, self.brightness = dark, brightness
                     if hits >= 2:  # a single frame is often just a reflection
                         self.box, self.box_ts, self.last_seen = box, frame_ts, time.time()
+                        self.position = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
                 if hits >= 2 and frame_ts - self.photo_ts >= PHOTO_INTERVAL_S:
                     self.photo_ts = frame_ts
                     self.save_photo(frame, box)
@@ -192,7 +210,8 @@ class Monitor:
         ok, jpg = cv2.imencode(".jpg", crop, JPEG_BEST)
         if ok:
             write_atomic(LAST_PHOTO, jpg.tobytes())
-            write_atomic(LAST_SEEN, json.dumps(time.time()).encode())
+            seen = {"time": time.time(), "position": [cx / w, cy / h]}
+            write_atomic(LAST_SEEN, json.dumps(seen).encode())
 
     def watchdog_loop(self):
         while True:
@@ -253,6 +272,15 @@ class Monitor:
         with self.lock:
             return self.frame if self.online() else None
 
+    def zoom(self, box, width):
+        with self.lock:
+            frames = list(self.recent) if self.online() else []
+        if not frames:
+            return None, None
+        picture, exact = zoom_crop(frames, box, width)
+        ok, jpg = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        return (jpg.tobytes(), exact) if ok else (None, None)
+
     @staticmethod
     def jpeg(frame, hd):
         if not hd and frame.shape[1] > 640:
@@ -274,9 +302,10 @@ class Monitor:
             raise ValueError("Slika je zastarjela. Pokušaj ponovno.")
         color, box = learn_color(frame, x, y)
         write_atomic(COLOR_FILE, json.dumps(color).encode())
-        with self.lock:
-            self.color = color
         self.forget_sightings()
+        with self.lock:
+            self.position = (x, y)
+            self.color = color
         print(f"[server] learned colour {color}")
         return box
 
@@ -289,7 +318,7 @@ class Monitor:
     def forget_sightings(self):
         with self.lock:
             # Earlier sightings may have been the very thing now marked as not a fish.
-            self.box = self.last_seen = None
+            self.box = self.last_seen = self.position = None
             self.photo_ts = -PHOTO_INTERVAL_S
         LAST_PHOTO.unlink(missing_ok=True)
         LAST_SEEN.unlink(missing_ok=True)
@@ -310,8 +339,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         for name, value in headers:
             self.send_header(name, value)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:  # the phone left in the middle of a picture
+            self.close_connection = True
 
     def authorized(self):
         if not PASSWORD:
@@ -355,6 +387,21 @@ class Handler(BaseHTTPRequestHandler):
                 frame = self.monitor.live()
             jpg = None if frame is None else self.monitor.jpeg(frame, query.get("hd") == ["1"])
             self.reply(200, jpg, "image/jpeg", headers) if jpg else self.reply(503, b"{}")
+        elif url.path == "/zoom.jpg":
+            query = parse_qs(url.query)
+            try:
+                box = [float(v) for v in query["box"][0].split(",")]
+                width = int(query["w"][0])
+                if not valid_box(box) or width < 1:
+                    raise ValueError
+            except (KeyError, ValueError):
+                self.reply(400, b"{}")
+                return
+            jpg, exact = self.monitor.zoom(box, width)
+            if jpg:
+                self.reply(200, jpg, "image/jpeg", [("X-Box", ",".join(f"{v:.5f}" for v in exact))])
+            else:
+                self.reply(503, b"{}")
         elif url.path == "/last.jpg" and LAST_PHOTO.exists():
             self.reply(200, LAST_PHOTO.read_bytes(), "image/jpeg")
         else:

@@ -1,4 +1,4 @@
-"""Finds the betta by colour, preferring things that move."""
+"""Finds the betta by colour, staying with it while it rests."""
 
 import math
 import os
@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 WORK_WIDTH = 640
-# Fish colour that stays put this long (plants, heater light) loses most of its score.
+# Fish colour that stays put this long (plants, wood) loses part of its score.
 STATIC_TAU_S = 1800.0
 # Beyond this many pixels a bigger blob is no better a candidate.
 FULL_AREA = 400
@@ -87,8 +87,13 @@ def learn_color(frame, x, y):
 
 
 class FishDetector:
-    def __init__(self, color=None):
+    def __init__(self, color=None, position=None):
+        """position: normalised (x, y) where the user pointed at the fish."""
         self.color = color or default_color()
+        self.position = position
+        # Once the user has pointed at the fish, hold on to that spot and barely
+        # punish resting. Before that, movement is the best hint there is.
+        self.stay_bonus, self.rest_score = (2.0, 0.5) if position else (1.3, 0.15)
         self.static = None
         self.last_ts = None
         self.last_center = None
@@ -127,6 +132,11 @@ class FishDetector:
         self.static += alpha * (red - self.static)
         self.last_ts = ts
 
+        if self.position:
+            self.last_center = (self.position[0] * sw, self.position[1] * sh)
+            self.position = None
+        hue_half = ((self.color["hue_to"] - self.color["hue_from"]) % 180) / 2 or 1
+        hue_mid = self.color["hue_from"] + hue_half
         max_length = MAX_LENGTH * sw * (tank[2] - tank[0] if tank else 1.0)
         best, best_score = None, 0.0
         count, labels, stats, centers = cv2.connectedComponentsWithStats(mask)
@@ -138,10 +148,14 @@ class FishDetector:
             novelty = 1.0 - float(self.static[blob].mean())
             # The fish is a compact, vivid patch; reddish roots are sparse and dull.
             _, sat, val = hsv[blob].mean(axis=0) / 255.0
+            # The edge of the hue range is where orange wood sits.
+            off = np.median(np.abs((hsv[:, :, 0][blob].astype(int) - hue_mid + 90) % 180 - 90))
+            hue = 1.0 - 0.6 * min(1.0, off / hue_half)
             compact = area / (bw * bh)
-            score = math.sqrt(min(area, FULL_AREA)) * compact * sat * val * (0.15 + novelty)
-            if self.last_center is not None and math.dist(self.last_center, centers[i]) < 0.12 * sw:
-                score *= 1.3
+            score = math.sqrt(min(area, FULL_AREA)) * compact * sat * math.sqrt(val) * hue * (self.rest_score + (1 - self.rest_score) * novelty)
+            if self.last_center is not None:
+                near = math.exp(-((math.dist(self.last_center, centers[i]) / (0.05 * sw)) ** 2))
+                score *= 1 + (self.stay_bonus - 1) * near
             if score > best_score:
                 best_score = score
                 best = (x, y, x + bw, y + bh, centers[i])

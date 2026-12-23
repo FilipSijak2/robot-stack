@@ -35,7 +35,10 @@ i ponovno pokreni `on`; korisničko ime može biti bilo što.
 
 *Najbolja kvaliteta* šalje puni kadar senzora boje (1280x800 na D455) uz minimalnu kompresiju.
 To na mobilnoj mreži može potrošiti više GB na sat; *Štedi podatke* šalje jednu sliku svake 3 sekunde.
-Zumira se s dva prsta ili dvostrukim dodirom. Dok je slika zumirana, uvijek stiže u punoj kvaliteti.
+Zumira se s dva prsta ili dvostrukim dodirom. Zumirani dio stiže u punoj rezoluciji, a šum se
+uklanja spajanjem zadnjih osam snimki. To ne stvara nove detalje: za njih približi kameru.
+
+*Prikaži oznake* uključuje i isključuje okvire na slici. Vrijedi samo za taj uređaj, a prepoznavanje radi i dalje.
 
 ## Ekspozicija
 
@@ -64,7 +67,7 @@ i uvezi `monitoring/grafana/dashboards/aquarium.json` (*Dashboards > New > Impor
 
 ## Prepoznavanje
 
-Traži mrlje u boji borca i daje prednost onima koje se miču. Boju je najlakše naučiti dodirom:
+Traži zbijene mrlje u boji borca. Nakon dodira drži se mjesta na kojem je borac, i kad miruje. Boju je najlakše naučiti dodirom:
 *Nauči boju borca* zaustavi sliku, zatim dodirni borca. Naučena boja ima prednost pred `.env`,
 a *Vrati zadanu crvenu* vraća ove vrijednosti:
 
