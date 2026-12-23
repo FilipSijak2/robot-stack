@@ -75,3 +75,5 @@ bash -n scripts/*.sh
 ```
 
 The optional lightweight Raspberry Pi monitoring deployment is documented in [monitoring/README.md](./monitoring/README.md).
+
+The RealSense camera can also be used to watch the aquarium from a phone while the robot is off; see [aquarium/README.md](./aquarium/README.md).

@@ -1,0 +1,44 @@
+# Aquarium monitoring with the robot's RealSense camera.
+#
+# Independent of the main robot stack, but the camera can only be opened by one
+# of them at a time. Switch between them with:
+#   scripts/aquarium_mode.sh on|off|status
+
+name: aquarium
+
+services:
+  aquarium_cam:
+    build: .
+    image: aquarium_cam:local
+    container_name: aquarium_cam
+    init: true
+    privileged: true  # USB access for librealsense, including reconnects.
+    ports:
+      - "${AQUARIUM_PORT:-8090}:8090"
+    environment:
+      AQUARIUM_PASSWORD: ${AQUARIUM_PASSWORD:-}
+      AQUARIUM_SOURCE: ${AQUARIUM_SOURCE:-realsense}
+      # Red hue wraps around 0 on OpenCV's 0..179 scale.
+      FISH_HUE_LOW_MAX: ${FISH_HUE_LOW_MAX:-10}
+      FISH_HUE_HIGH_MIN: ${FISH_HUE_HIGH_MIN:-165}
+      FISH_SAT_MIN: ${FISH_SAT_MIN:-110}
+      FISH_VAL_MIN: ${FISH_VAL_MIN:-50}
+      REALSENSE_SERIAL: ${REALSENSE_SERIAL:-}
+    volumes:
+      - /dev:/dev
+      - aquarium_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8090/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    restart: always
+
+volumes:
+  aquarium_data: {}
