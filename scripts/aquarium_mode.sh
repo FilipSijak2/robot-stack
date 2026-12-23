@@ -31,6 +31,10 @@ on)
 		docker compose -f monitoring/rpi/docker-compose.exporters.yaml up -d ||
 			echo "WARN: node_exporter did not start; Raspberry Pi metrics will be missing." >&2
 	fi
+	if ! systemctl is-active --quiet rpi-thermal-guard 2>/dev/null; then
+		echo "NOTE: overheating protection is off. To enable it:"
+		echo "  sudo monitoring/rpi/scripts/thermal_guard.sh install"
+	fi
 	echo "Waiting for the camera..."
 	for _ in $(seq 1 45); do
 		if [ "$(health)" = healthy ]; then

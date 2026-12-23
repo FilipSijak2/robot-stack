@@ -1,0 +1,15 @@
+[Unit]
+Description=Power off the Raspberry Pi when it overheats
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Optional overrides, e.g. THERMAL_LIMIT_C=83
+EnvironmentFile=-/etc/default/rpi-thermal-guard
+ExecStart=/usr/local/sbin/rpi-thermal-guard watch
+Restart=always
+RestartSec=5
+OOMScoreAdjust=-900
+
+[Install]
+WantedBy=multi-user.target

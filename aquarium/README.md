@@ -24,6 +24,7 @@ i ponovno pokreni `on`; korisničko ime može biti bilo što.
 
 - [ ] Na [login.tailscale.com](https://login.tailscale.com/admin/machines) isključi istek ključa za Raspberry (*Disable key expiry*).
 - [ ] `sudo systemctl enable docker tailscaled`
+- [ ] Uključi zaštitu od pregrijavanja: `sudo monitoring/rpi/scripts/thermal_guard.sh install`, pa isprobaj `sudo rpi-thermal-guard test` (odmah gasi Pi, treba se vratiti za 3 minute). Vidi [monitoring/README.md](../monitoring/README.md#overheating-protection).
 - [ ] Učvrsti kameru okomito na staklo, bez odsjaja lampe i prozora.
 - [ ] Stavi lampu akvarija na timer. U mraku se ništa ne vidi.
 - [ ] Na stranici pod *Podešavanje prepoznavanja* nauči boju borca, označi akvarij i stvari koje nisu riba.
