@@ -35,7 +35,7 @@ i ponovno pokreni `on`; korisničko ime može biti bilo što.
 
 *Najbolja kvaliteta* šalje puni kadar senzora boje (1280x800 na D455) uz minimalnu kompresiju.
 To na mobilnoj mreži može potrošiti više GB na sat; *Štedi podatke* šalje jednu sliku svake 3 sekunde.
-Zumira se s dva prsta ili dvostrukim dodirom. Zumirani dio stiže u punoj rezoluciji, a šum se
+Gumb u kutu slike otvara je preko cijelog zaslona. Zumira se s dva prsta ili dvostrukim dodirom. Zumirani dio stiže u punoj rezoluciji, a šum se
 uklanja spajanjem zadnjih osam snimki. To ne stvara nove detalje: za njih približi kameru.
 
 *Prikaži oznake* uključuje i isključuje okvire na slici. Vrijedi samo za taj uređaj, a prepoznavanje radi i dalje.

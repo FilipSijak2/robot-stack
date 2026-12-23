@@ -12,6 +12,10 @@
   #view { position: relative; background: #061219; border-radius: 10px; overflow: hidden; min-height: 200px;
     touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   #view.zoomed { touch-action: none; cursor: grab; }
+  #view.full { position: fixed; inset: 0; z-index: 10; background: #000; border-radius: 0; outline: 0; touch-action: none; }
+  body.full { overflow: hidden; }
+  #full { position: absolute; right: 8px; top: 8px; flex: none; min-width: 44px; min-height: 44px; padding: 0;
+    font-size: 20px; background: #0b1f2acc; }
   #stage { position: relative; transform-origin: 0 0; }
   #view #detail { position: absolute; max-width: none; }
   #detail[hidden] { display: none; }
@@ -45,6 +49,7 @@
   <div id="view">
     <div id="stage"><img id="cam" alt="Slika akvarija uživo" draggable="false"><img id="detail" alt="" draggable="false" hidden></div>
     <div id="boxes"></div>
+    <button id="full" aria-label="Preko cijelog zaslona">⛶</button>
     <button id="zoom" hidden>Cijela slika</button>
   </div>
   <p id="hint" role="status"></p>
@@ -114,9 +119,11 @@ let backdropAt = 0, detailUrl = null;
 
 // The visible part, sent by the server in full resolution with the noise removed.
 async function showDetail() {
-  const w = view.clientWidth * zoom, h = view.clientHeight * zoom, m = .1;  // margin for small pans
-  const c = v => Math.min(1, Math.max(0, v)), vw = 1 / zoom;
-  const box = [c(-tx / w - vw * m), c(-ty / h - vw * m), c(-tx / w + vw * (1 + m)), c(-ty / h + vw * (1 + m))];
+  const w = stage.offsetWidth * zoom, h = stage.offsetHeight * zoom;
+  const mx = view.clientWidth * .1, my = view.clientHeight * .1;  // margin for small pans
+  const c = v => Math.min(1, Math.max(0, v));
+  const box = [c((-tx - mx) / w), c((-ty - my) / h),
+    c((-tx + view.clientWidth + mx) / w), c((-ty + view.clientHeight + my) / h)];
   const width = Math.round((box[2] - box[0]) * w * (window.devicePixelRatio || 1));
   const r = await get(`/zoom.jpg?w=${width}&box=${box.map(v => v.toFixed(4))}`);
   if (!r.ok) throw 0;
@@ -168,7 +175,7 @@ function where([x0, y0, x1, y1]) {
 
 function drawBoxes() {
   $('boxes').textContent = '';
-  const W = view.clientWidth * zoom, H = view.clientHeight * zoom;
+  const W = stage.offsetWidth * zoom, H = stage.offsetHeight * zoom;
   const add = (b, cls, pad = 0) => {
     const e = document.createElement('div');
     e.className = 'box ' + cls;
@@ -293,13 +300,15 @@ $('expAuto').onclick = () => setExposure(true);
 $('expManual').onclick = () => setExposure(false);
 $('exp').oninput = () => setExposure(false);
 
+// Keeps the picture against the edges, or centred when it is smaller than the view.
+const clamp = (pos, size, room) => size <= room ? (room - size) / 2 : Math.min(0, Math.max(room - size, pos));
 function setZoom(z, x, y, fromX = x, fromY = y) {  // keeps the point under the fingers in place
   z = Math.min(8, Math.max(1, z));
   tx = x - (fromX - tx) * z / zoom;
   ty = y - (fromY - ty) * z / zoom;
   zoom = z;
-  tx = Math.min(0, Math.max(view.clientWidth * (1 - z), tx));
-  ty = Math.min(0, Math.max(view.clientHeight * (1 - z), ty));
+  tx = clamp(tx, stage.offsetWidth * z, view.clientWidth);
+  ty = clamp(ty, stage.offsetHeight * z, view.clientHeight);
   stage.style.transform = `translate(${tx}px, ${ty}px) scale(${z})`;
   view.classList.toggle('zoomed', z > 1);
   drawBoxes();
@@ -307,8 +316,35 @@ function setZoom(z, x, y, fromX = x, fromY = y) {  // keeps the point under the 
   if (z === 1) { $('detail').hidden = true; backdropAt = 0; }
 }
 $('zoom').onclick = () => setZoom(1, 0, 0);
-$('zoom').onpointerdown = e => e.stopPropagation();
-window.onresize = () => setZoom(1, 0, 0);
+$('zoom').onpointerdown = $('full').onpointerdown = e => e.stopPropagation();
+
+function layout() {
+  const full = view.classList.contains('full');
+  stage.style.width = full && cam.naturalWidth
+    ? Math.min(view.clientWidth, view.clientHeight * cam.naturalWidth / cam.naturalHeight) + 'px' : '';
+  setZoom(1, 0, 0);
+}
+// iPhones cannot make a page element full screen; there it only fills the browser window.
+function setFull(full) {
+  view.classList.toggle('full', full);
+  document.body.classList.toggle('full', full);
+  $('full').textContent = full ? '✕' : '⛶';
+  $('full').setAttribute('aria-label', full ? 'Zatvori cijeli zaslon' : 'Preko cijelog zaslona');
+  if (full && view.requestFullscreen) view.requestFullscreen().catch(() => {});
+  if (!full && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  layout();
+}
+$('full').onclick = () => setFull(!view.classList.contains('full'));
+// The phone's back gesture or Esc leaves full screen without our button.
+document.onfullscreenchange = () => { if (!document.fullscreenElement && view.classList.contains('full')) setFull(false); };
+document.onkeydown = e => { if (e.key === 'Escape' && view.classList.contains('full')) setFull(false); };
+window.onresize = layout;
+// Before the first picture the stage has no real size, so lay it out again once it does.
+let aspect = 0;
+cam.onload = () => {
+  const now = cam.naturalWidth / cam.naturalHeight;
+  if (now !== aspect) { aspect = now; layout(); }
+};
 view.addEventListener('wheel', e => {
   e.preventDefault();
   const [x, y] = local(e);
